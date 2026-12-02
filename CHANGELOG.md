@@ -7,6 +7,8 @@ versión publicada.
 
 ## Sin publicar
 
+## v0.30.0 — 2026-12-02
+
 - **Cada tarea arranca con el contexto justo**: la nueva etapa Explorar de la rutina `feature` reúne, sin modelo, los
   archivos, tests, historia y tareas anteriores de la zona que toca la tarea, con tamaño acotado
   (`[context] max_chars`), y los agentes lo reciben. Si falla, la tarea sigue.
