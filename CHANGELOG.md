@@ -23,6 +23,23 @@ versión publicada.
 - **Tus lecciones son tuyas y viajan contigo**: `umbra lesson export` e `import` llevan tus lecciones
   a otra máquina con su estado, origen y fechas; las de un repo nuevo se conservan tras su primer commit.
 
+## v0.29.0 — 2026-11-12
+
+- **El crítico de diseño revisa más cosas**: además de la rúbrica, repasa una lista de chequeo de
+  UX (formularios, estados vacíos y de error, textos cortados, tamaños táctiles, color como único
+  aviso) con dos criterios nuevos, `formularios` y `contenido`.
+
+## v0.28.0 — 2026-11-09
+
+- **Menos tareas detenidas por tiempo**: un agente que avanza ya no se corta por el reloj; se corta
+  si pasa un buen rato sin dar señales de vida. Al cortarse, umbra retoma su misma sesión una vez
+  y, en la revisión, si Codex se queda sin tiempo revisa Claude. Solo si todo eso falla se detiene.
+
+## v0.27.1 — 2026-11-06
+
+- Si el modelo de un agente agota su gasto o su cuota (por ejemplo, Fable sin gasto del mes), umbra
+  repite el intento con el modelo de respaldo del perfil (Opus 5.5) en vez de dejar caer la tarea.
+
 ## v0.27.0 — 2026-11-05
 
 - **La réplica del diseño se prepara sola**: crea usuarios de prueba temporales con los medios
