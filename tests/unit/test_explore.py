@@ -154,6 +154,21 @@ def test_previous_tasks_touching_the_zone(tmp_path):
                      "findings": ["no redondear antes de sumar"]}]
 
 
+def test_scope_written_as_a_pattern_marks_the_zone(tmp_path):
+    root = repo(tmp_path / "r", {"src/pagos/cobro.py": "x = 1\n", "src/otros/a.py": "y = 2\n"})
+    found = paths(explore.zone([part(root)], task(scope=["src/pagos/**"]), None))
+    assert found == {"src/pagos/cobro.py": "en scope"}
+
+
+def test_out_of_time_does_not_claim_the_repo_has_no_commits(tmp_path, monkeypatch):
+    root = repo(tmp_path / "r", {"a.py": "x = 1\n"})
+    budget = explore.Budget
+    monkeypatch.setattr(explore, "Budget", lambda: budget(0))
+    _md, summary = explore.explore(None, [part(root)], task(scope=["a.py"]), {})
+    assert any("se agotó el tiempo" in n for n in summary["notes"])
+    assert not any("no tiene commits" in n or "sin tests" in n for n in summary["notes"])
+
+
 def test_explore_runs_in_feature_but_quick_stays_minimal():
     import yaml
 

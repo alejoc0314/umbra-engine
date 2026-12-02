@@ -4,6 +4,7 @@ Reúne, solo para la zona que la tarea toca, los archivos relevantes, los tests 
 historia de git, las tareas anteriores de umbra que la tocaron y las lecciones aprobadas. Lleva
 referencias y hechos, no el contenido de los archivos: el agente los lee con sus herramientas."""
 
+import fnmatch
 import re
 import sqlite3
 import subprocess
@@ -97,7 +98,8 @@ def zone(parts, task: TaskInfo, inventory: str | None, budget: Budget | None = N
             if not own:
                 continue
             for f in files:
-                if f == own or f.startswith(own.rstrip("/") + "/"):
+                if (f == own or f.startswith(own.rstrip("/") + "/")
+                        or fnmatch.fnmatchcase(f, own)):  # carpeta, archivo o patrón
                     add(f, "en scope")
         for t in tokens:
             own = p.own(t) if "/" in t else t
@@ -314,14 +316,15 @@ def explore(conn: sqlite3.Connection | None, parts, task: TaskInfo, config: dict
     tasks = previous_tasks(conn, parts, files, run_id, budget)
     notes = []
     lessons = _approved_lessons(lesson_key, [f["path"] for f in files], config, notes)
-    if not any(_git(p.wt, budget, "rev-parse", "--verify", "--quiet", "HEAD") for p in parts):
+    spent = budget.left() <= 0  # sin tiempo, git ya no contesta: no se concluye nada de él
+    if spent:
+        notes.append("se agotó el tiempo de exploración: el paquete puede estar incompleto")
+    elif not any(_git(p.wt, budget, "rev-parse", "--verify", "--quiet", "HEAD") for p in parts):
         notes.append("sin historia de git: el repo no tiene commits")
     elif not hist:
         notes.append("sin historia de git para la zona")
     if not files:
         notes.append("no se dedujeron archivos de la tarea: explora el repo por tu cuenta")
-    if not tests:
+    if not tests and not spent:
         notes.append("sin tests detectados para la zona")
-    if budget.left() <= 0:
-        notes.append("se agotó el tiempo de exploración: el paquete puede estar incompleto")
     return build_package(files, tests, lessons, hist, tasks, cfg.context_limit(config), notes)

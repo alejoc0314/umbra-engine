@@ -643,6 +643,30 @@ proyecto (`.umbra/`), `~/.umbra/`, los paquetes y, por último, lo que trae umbr
   corre y se prueba, convenciones) que leen todos los agentes. Lo escribe el cartógrafo, un agente
   de solo lectura que solo puede tocar ese archivo: `umbra context build` lo genera y, tras cada
   tarea integrada, umbra lo pone al día solo (`[context] auto = false` lo desactiva).
+- **Explorar, el contexto justo de cada tarea**: antes de empezar, la rutina `feature` reúne sin
+  modelo (no cuesta) lo que el agente necesita de la zona que toca la tarea:
+  archivos, los tests que la cubren, su historia en git, las tareas anteriores que pasaron por ahí
+  y tus lecciones aprobadas. El tamaño tiene tope (`[context] max_chars`, 12 000 por defecto) y lo
+  que no cabe se cuenta como omitido. Es evidencia: `umbra explain <n>` lo resume en la sección
+  Contexto y `k` en `watch` abre el paquete completo. Si Explorar falla, la tarea sigue sin él.
+  La rutina `quick` no explora: va directo a Construir.
+- **Lecciones**: cuando una tarea tropieza (un rechazo en Revisar, una ejecución detenida, tu
+  arreglo con `umbra done -m` o un `umbra reject` con motivo), umbra propone una lección corta con
+  su origen y su zona. Una propuesta no se aplica a nada: solo las que apruebas llegan a las
+  tareas nuevas de esa zona. Decides con `umbra lesson`, con `l` en `watch` (`a` aprueba, `d`
+  descarta, `x` retira, `h` cosecha ya) o con `/lecciones` en Telegram. Son tuyas: viven en
+  `~/.umbra/lessons.db`, fuera del repo, y siguen ahí si lo vuelves a clonar.
+  `[lessons] enabled = false` las apaga y `writer = ""` las propone sin usar un modelo.
+
+  ```bash
+  umbra lesson list                      # propuestas primero; --all suma descartadas y retiradas
+  umbra lesson show L3                   # texto, zona, orígenes, historial y dónde se aplicó
+  umbra lesson approve L3 --text "…"     # aprueba, con otro texto u otra zona (--zone) si quieres
+  umbra lesson discard L4 --reason "…"   # no se vuelve a proponer igual
+  umbra lesson retire L3                 # deja de aplicarse y queda en el historial
+  umbra lesson resolve L3 L8             # dos lecciones en conflicto pasan a ser compatibles
+  umbra lesson export lecciones.json     # y `import` en la otra máquina
+  ```
 - **Escalada y árbitro**: si Construir agota sus intentos, la rutina sigue con el siguiente
   perfil de `escalation` (por defecto `builder-strong`, Fable 5.1 con `effort = "xhigh"`); si
   tras los ciclos de revisión constructor y revisor no se ponen de acuerdo, el `arbiter` (Opus,
