@@ -7,6 +7,22 @@ versión publicada.
 
 ## Sin publicar
 
+- **Cada tarea arranca con el contexto justo**: la nueva etapa Explorar de la rutina `feature` reúne, sin modelo, los
+  archivos, tests, historia y tareas anteriores de la zona que toca la tarea, con tamaño acotado
+  (`[context] max_chars`), y los agentes lo reciben. Si falla, la tarea sigue.
+- **El contexto se ve como evidencia**: `umbra explain` y `umbra watch` muestran el contexto que
+  recibió el agente (archivos, tests, lecciones, tamaño y lo que quedó fuera); en `watch`, `k` lo abre.
+- **umbra propone lecciones de sus tropiezos**: cuando una tarea tropieza (rechazo en Revisar,
+  ejecución detenida, tu arreglo con `umbra done -m` o un `umbra reject`), umbra propone una
+  lección con su origen y su zona; no se aplica a ninguna tarea hasta que la apruebes.
+- **Tú decides sobre cada lección**: `umbra lesson list|show|approve|discard|retire|resolve|harvest`
+  (todos con `--json`), la tecla `l` en `umbra watch` y `/lecciones` en Telegram. Las aprobadas
+  llegan a las tareas nuevas de su zona; el chat solo puede consultarlas.
+- **`umbra watch` ya no se cae cuando dos refrescos coinciden**: con la máquina cargada, un refresco
+  lento y el siguiente leían a la vez la misma conexión y la pantalla podía cerrarse con un error.
+- **Tus lecciones son tuyas y viajan contigo**: `umbra lesson export` e `import` llevan tus lecciones
+  a otra máquina con su estado, origen y fechas; las de un repo nuevo se conservan tras su primer commit.
+
 ## v0.29.0 — 2026-11-12
 
 - **El crítico de diseño revisa más cosas**: además de la rúbrica, repasa una lista de chequeo de

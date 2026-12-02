@@ -200,6 +200,11 @@ def _shared_lines() -> list[str]:
             "# .umbra/local.toml, que git ignora: configuración tuya, no del repo.", "",
             "[blocks]", "parallel = 2  # tareas a la vez (cada una en su worktree)", "",
             "[autopilot]", "enabled = true  # al integrar, arranca la siguiente tarea aceptada",
+            "", "[context]",
+            "max_chars = 12000  # tope del contexto que Explorar reúne para cada tarea", "",
+            "[lessons]",
+            "enabled = true  # umbra propone lecciones de sus tropiezos; tú decides cuáles valen",
+            '# writer = ""    # sin modelo: la propuesta es un borrador automático',
             "", "[editor]",
             'command = "code"  # umbra open / tecla o en watch (si no, $VISUAL o $EDITOR)', ""]
 

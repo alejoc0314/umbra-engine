@@ -17,6 +17,28 @@ class ConfigError(Exception):
     pass
 
 
+CONTEXT_MAX_CHARS = 12_000  # tope del paquete de Explorar (spec 035)
+
+
+def context_limit(config: dict) -> int:
+    """`[context] max_chars` del proyecto; si no es un entero positivo, el valor por defecto."""
+    value = (config.get("context") or {}).get("max_chars", CONTEXT_MAX_CHARS)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return CONTEXT_MAX_CHARS
+    return value
+
+
+LESSONS_WRITER = "lesson-writer"  # perfil que redacta las lecciones; "" = borrador determinista
+
+
+def lessons_settings(config: dict) -> dict:
+    """`[lessons] enabled` y `writer`; un valor no válido toma el de por defecto."""
+    section = config.get("lessons") or {}
+    enabled, writer = section.get("enabled", True), section.get("writer", LESSONS_WRITER)
+    return {"enabled": enabled if isinstance(enabled, bool) else True,
+            "writer": writer if isinstance(writer, str) else LESSONS_WRITER}
+
+
 def umbra_home() -> Path:
     return Path(os.environ.get("UMBRA_HOME", Path.home() / ".umbra"))
 

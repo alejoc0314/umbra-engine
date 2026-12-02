@@ -956,6 +956,25 @@ def open_workspace(ctx: Ctx, number: int, origin: str = "cli") -> dict:
     return {"number": number, "editor": cmd[0], "worktree": wt.as_posix()}
 
 
+def open_context(ctx: Ctx, number: int) -> dict:
+    """Abre en el editor de la persona el paquete de contexto que recibió el agente (spec 035).
+    Solo lectura: no cambia el estado de la tarea."""
+    from umbra.unified.explain import context_of
+    run_row = latest_run(ctx, number)
+    info = context_of(ctx.conn, run_row["id"])
+    path = Path(info["path"]) if info and info.get("path") else None
+    if path is None or not path.is_file():
+        raise OpError(f"la tarea {number} no pasó por Explorar: no hay paquete de contexto", 2)
+    cmd = editor_command(ctx.config)
+    try:
+        subprocess.Popen([process.resolve(cmd[0]), *cmd[1:], str(path)],
+                         **process.background_kwargs())
+    except OSError as e:
+        raise OpError(f"no se pudo abrir el editor «{cmd[0]}»: {e}. Configura [editor] "
+                      "command en .umbra/project.toml") from e
+    return {"number": number, "editor": cmd[0], "path": path.as_posix()}
+
+
 def resume_human(ctx: Ctx, number: int, message: str, foreground: bool = False,
                  origin: str = "cli") -> dict:
     """Confirma el arreglo de la persona como un intento más (con los tests como evidencia) y
@@ -969,9 +988,12 @@ def resume_human(ctx: Ctx, number: int, message: str, foreground: bool = False,
     ps = e.parts(e.run_row(run_id))  # en una tarea entre repos, cada repo
     if any("test" not in commands.registered(p.config) for p in ps):
         raise OpError("no hay comando 'test' registrado en .umbra/project.toml")
+    fixed: list[str] = []  # los archivos del arreglo de la persona (fuente de lecciones)
     for p in ps:
         if git.has_changes(p.wt):
             git.commit_all(p.wt, f"humano: {message}")
+            fixed += [p.show(n) for n in git.run(p.wt, "diff-tree", "--no-commit-id",
+                                                 "--name-only", "-r", "HEAD").splitlines() if n]
     heads = e.heads(ps)
     head = fingerprint(heads)
     tested = ctx.conn.execute("SELECT tested_sha FROM artifact WHERE run_id = ? AND tested_sha"
@@ -990,6 +1012,8 @@ def resume_human(ctx: Ctx, number: int, message: str, foreground: bool = False,
         (attempt_id, run_id, attempt_no, now()))
     add_event(ctx.conn, run_id, "takeover.done", origin, actor=actor(), message=message,
               attempt=attempt_id, sha=head)
+    add_event(ctx.conn, run_id, "human.fixed", origin, actor=actor(), message=message,
+              files=fixed, stage=run_row["stage"])
     failed = None
     for p in ps:
         test = commands.run_registered(ctx.conn, p.config, "test", p.wt, ctx.udir, run_id,
@@ -1531,3 +1555,101 @@ def preflight(ctx: Ctx, confirm=None) -> None:
     proc = subprocess.run([specify, *cmd[1:]], cwd=ctx.root, capture_output=True, text=True)
     if proc.returncode != 0 or not (ctx.root / ".specify").is_dir():
         raise OpError(f"`specify init` falló: {(proc.stderr or proc.stdout).strip()}")
+
+
+# ---------- lecciones (spec 035) ----------
+# Decidir (aprobar, descartar, retirar, resolver) es solo de la persona: CLI, watch o Telegram
+# con el chat_id verificado. El chat solo consulta (list, show).
+def _lessons(ctx: Ctx, fn):
+    from umbra.management import lessons
+    roots = sorted(ctx.members.values()) or [ctx.root]
+    try:
+        db = lessons.open_db()
+    except (sqlite3.Error, OSError) as e:
+        raise OpError(f"no se pudo abrir lessons.db ({e}); las tareas siguen sin "
+                      "lecciones") from e
+    try:
+        return fn(lessons, db, lessons.resolve(db, lessons.migrate(db, roots)))
+    except lessons.LessonError as e:
+        raise OpError(str(e)) from e
+    finally:
+        db.close()
+
+
+def _repo_files(ctx: Ctx) -> list[str]:
+    """Los archivos versionados (con el repo delante en un espacio), para marcar obsoletas."""
+    out: list[str] = []
+    for name, root in (ctx.members.items() or [("", ctx.root)]):
+        try:
+            listed = git.run(root, "ls-files").splitlines()
+        except Exception:  # noqa: BLE001 — sin lista, nada se marca como obsoleto
+            continue
+        out += [f"{name}/{f}" if name else f for f in listed]
+    return out
+
+
+def lesson_pending(ctx: Ctx) -> int:
+    """Cuántas lecciones esperan la decisión de la persona (la cabecera de watch)."""
+    from umbra.unified import config as cfg
+    if not (cfg.umbra_home() / "lessons.db").exists():
+        return 0  # nada cosechado aún: ni git ni crear la base solo para contar
+    return _lessons(ctx, lambda m, db, key: db.execute(
+        "SELECT COUNT(*) FROM lesson WHERE project_key = ? AND status = 'proposed'",
+        (key,)).fetchone()[0])
+
+
+def lesson_list(ctx: Ctx, status: str | None = None, all_: bool = False) -> list[dict]:
+    files = _repo_files(ctx)
+    return _lessons(ctx, lambda m, db, key: m.list_(db, key, status, all_, files))
+
+
+def lesson_show(ctx: Ctx, ref) -> dict:
+    files = _repo_files(ctx)
+    return _lessons(ctx, lambda m, db, key: m.show(db, key, m.parse_number(ref), ctx.conn,
+                                                   files))
+
+
+def lesson_approve(ctx: Ctx, ref, text: str | None = None, zone: list[str] | None = None,
+                   project_wide: bool = False, channel: str = "cli",
+                   who: str | None = None) -> dict:
+    return _lessons(ctx, lambda m, db, key: m.approve(
+        db, key, m.parse_number(ref), text, zone or None, project_wide,
+        actor=who or actor(), channel=channel))
+
+
+def lesson_discard(ctx: Ctx, ref, reason: str = "", channel: str = "cli",
+                   who: str | None = None) -> dict:
+    return _lessons(ctx, lambda m, db, key: m.discard(
+        db, key, m.parse_number(ref), reason, actor=who or actor(), channel=channel))
+
+
+def lesson_retire(ctx: Ctx, ref, reason: str = "", channel: str = "cli",
+                  who: str | None = None) -> dict:
+    return _lessons(ctx, lambda m, db, key: m.retire(
+        db, key, m.parse_number(ref), reason, actor=who or actor(), channel=channel))
+
+
+def lesson_resolve(ctx: Ctx, a, b, channel: str = "cli", who: str | None = None) -> list[dict]:
+    return _lessons(ctx, lambda m, db, key: m.resolve_conflict(
+        db, key, m.parse_number(a), m.parse_number(b), actor=who or actor(), channel=channel))
+
+
+def lesson_export(ctx: Ctx) -> dict:
+    """Las lecciones del proyecto con su estado, orígenes, historial y fechas (portables)."""
+    return _lessons(ctx, lambda m, db, key: m.export(db, key, ctx.root.name))
+
+
+def lesson_import(ctx: Ctx, data: dict) -> dict:
+    """Trae lecciones exportadas; importar dos veces no duplica nada."""
+    return _lessons(ctx, lambda m, db, key: m.import_(db, key, data, ctx.root.name))
+
+
+def lesson_harvest(ctx: Ctx, origin: str = "cli") -> dict:
+    """Cosecha ya los tropiezos pendientes; cada ejecución se cosecha una sola vez
+    (operation_key `lesson:<run>:<evento>`), así que repetirlo no duplica nada."""
+    from umbra.management import lessons
+    try:
+        created = lessons.harvest(engine(ctx, origin))
+    except (sqlite3.Error, OSError) as e:
+        raise OpError(f"no se pudo cosechar: {e}") from e
+    return {"proposed": created}

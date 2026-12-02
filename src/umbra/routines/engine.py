@@ -20,7 +20,7 @@ from umbra.contracts.envelope import Envelope, Finding, StageOutput, TaskInfo
 from umbra.contracts.profile import McpServer, Profile
 from umbra.contracts.routine import Stage
 from umbra.contracts.summary import SummaryOutput
-from umbra.management import design_systems, memory, taste
+from umbra.management import design_systems, explore, lessons, memory, taste
 from umbra.routines import parts as pt
 from umbra.unified import config as cfg
 from umbra.unified import project as proj
@@ -38,6 +38,7 @@ DIFF_CHARS = 60_000
 SEVERITY = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 ALERTS = {"run.waiting_approval": "espera tu aprobación",  # cuándo umbra necesita a la persona
           "run.blocked": "se detuvo y necesita tu decisión", "run.failed": "falló"}
+CONTEXT_STAGES = ("plan", "design", "build", "review", "verify", "arbiter")  # reciben el paquete
 DECIDED = {"waived": "no aplica", "deferred": "se hará después en otra tarea"}
 RETRY_GUIDANCE = {
     "policy": "Deja los tests existentes y las rutas protegidas exactamente como están en la rama "
@@ -279,6 +280,24 @@ class Engine:
 
     # ---------- ciclo principal ----------
     def process(self, run_id: str) -> str:
+        """Avanza la ejecución; si deja RUNNING, cosecha sus tropiezos como lecciones."""
+        if self.run_row(run_id)["status"] in (*TERMINAL, "WAITING_APPROVAL", "PAUSED"):
+            return self.run_row(run_id)["status"]
+        status = self._process(run_id)
+        if status != "RUNNING":
+            self.harvest_lessons(run_id)
+        return status
+
+    def harvest_lessons(self, run_id: str) -> None:
+        """Propone lecciones de esta ejecución y de lo pendiente del proyecto (p. ej. un
+        `umbra reject`). Nunca cambia el estado de la ejecución."""
+        try:
+            lessons.harvest(self, [run_id])
+            lessons.harvest(self)
+        except Exception as e:  # noqa: BLE001 — proponer ayuda, pero nunca frena
+            self.event(run_id, "lessons.failed", reason=str(e) or type(e).__name__)
+
+    def _process(self, run_id: str) -> str:
         run = self.run_row(run_id)
         if run["status"] in (*TERMINAL, "WAITING_APPROVAL", "PAUSED"):
             return run["status"]
@@ -336,6 +355,8 @@ class Engine:
         return status
 
     def run_stage(self, run_id: str, stage: Stage, wt: Path) -> Outcome:
+        if stage.name == "explore":
+            return self.explore_stage(run_id)
         if stage.name == "plan":
             return self.plan(run_id, stage, wt)
         if stage.name == "design":
@@ -354,6 +375,61 @@ class Engine:
         self.conn.execute("UPDATE attempt SET status = 'interrupted', ended_at = ?"
                           " WHERE run_id = ? AND stage = ? AND status = 'running'",
                           (now(), run_id, stage))
+
+    # ---------- EXPLORE ----------
+    def explore_stage(self, run_id: str) -> Outcome:
+        """El paquete de contexto de la tarea (spec 035): sin modelo, una vez por huella de los
+        SHA base. Nunca frena la tarea: si algo falla, lo anota y sigue."""
+        try:
+            run = self.run_row(run_id)
+            ps = self.parts(run)
+            fp = pt.fingerprint({p.repo: p.base_sha for p in ps}) or ""
+            if self.conn.execute("SELECT 1 FROM artifact WHERE run_id = ? AND kind = 'context'"
+                                 " AND tested_sha = ?", (run_id, fp)).fetchone():
+                return Outcome("next")  # ya explorado con esta base: se reutiliza
+            md, summary = explore.explore(self.conn, ps, self.task_info(run), self.project,
+                                          run_id=run_id, lesson_key=lessons.key_for(self))
+            summary = {"fingerprint": fp, **summary}
+            out = self.udir / "artifacts"
+            out.mkdir(parents=True, exist_ok=True)
+            path = out / f"{run_id}-context-{fp[:8]}.md"
+            path.write_text(md, encoding="utf-8")
+            path.with_suffix(".json").write_text(json.dumps(summary, ensure_ascii=False,
+                                                            indent=2), encoding="utf-8")
+            self.conn.execute(
+                "INSERT INTO artifact (id, run_id, kind, path, checksum, tested_sha, command,"
+                " created_at) VALUES (?, ?, 'context', ?, ?, ?, 'explore', ?)",
+                (new_id(), run_id, path.as_posix(), hashlib.sha256(md.encode()).hexdigest(),
+                 fp, now()))
+            self.event(run_id, "explore.ready", **summary)
+        except Exception as e:  # noqa: BLE001 — explorar ayuda, pero nunca bloquea
+            self.event(run_id, "explore.failed", reason=str(e) or type(e).__name__)
+        return Outcome("next")
+
+    def context(self, run_id: str) -> str | None:
+        """El último paquete de contexto de la ejecución, si lo hay."""
+        row = self.conn.execute("SELECT path FROM artifact WHERE run_id = ? AND kind = 'context'"
+                                " ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                                (run_id,)).fetchone()
+        path = Path(row["path"]) if row else None
+        return path.read_text(encoding="utf-8") if path and path.is_file() else None
+
+    def task_info(self, run) -> TaskInfo:
+        return TaskInfo(number=run["number"], title=run["title"], description=run["description"],
+                        acceptance=json.loads(run["acceptance"]), scope=json.loads(run["scope"]))
+
+    def record_files(self, run_id: str, ps: list[pt.Part], heads: dict[str, str]) -> None:
+        """Los archivos que cambió la ejecución, para encontrarla desde la zona de otra tarea."""
+        rows = []
+        for p in ps:
+            try:
+                names = git.run(p.wt, "diff", "--name-only", p.base_sha, heads[p.repo])
+            except git.GitError:
+                continue
+            rows += [(run_id, p.repo, n) for n in names.splitlines() if n]
+        self.conn.execute("DELETE FROM run_file WHERE run_id = ?", (run_id,))
+        self.conn.executemany("INSERT OR IGNORE INTO run_file (run_id, repo, path)"
+                              " VALUES (?, ?, ?)", rows)
 
     # ---------- PLAN ----------
     def plan(self, run_id: str, stage: Stage, wt: Path) -> Outcome:
@@ -626,6 +702,7 @@ class Engine:
             if not failed:
                 self.finish_attempt(attempt_id, "done")
                 self.save_heads(run_id, heads)
+                self.record_files(run_id, ps, heads)
                 return Outcome("next")
             self.finish_attempt(attempt_id, "tests_failed")
             p, test = failed[0]
@@ -943,7 +1020,8 @@ class Engine:
                       previous: list[Finding] | None = None,
                       output_model: type[BaseModel] = StageOutput,
                       diff: str | None = None, app_url: str | None = None,
-                      design: list[str] | None = None) -> tuple[str, AgentResult]:
+                      design: list[str] | None = None,
+                      extra_notes: str | None = None) -> tuple[str, AgentResult]:
         attempt_no = self.conn.execute(
             "SELECT COALESCE(MAX(attempt_no), 0) + 1 FROM attempt WHERE run_id = ? AND stage = ?",
             (run["id"], stage)).fetchone()[0]
@@ -961,10 +1039,8 @@ class Engine:
         envelope = Envelope(
             run_id=run["id"], stage=stage, attempt_id=attempt_id,
             input_sha=pt.fingerprint(self.heads(ps)),
-            task=TaskInfo(number=run["number"], title=run["title"],
-                          description=run["description"],
-                          acceptance=json.loads(run["acceptance"]),
-                          scope=json.loads(run["scope"])),
+            task=self.task_info(run),
+            context=self.context(run["id"]) if stage in CONTEXT_STAGES else None,
             plan=json.loads(plan["payload"])["plan"] if plan and stage in ("build", "summary")
             else None,
             diff=diff, feedback=feedback or [], findings=previous or [],
@@ -974,6 +1050,9 @@ class Engine:
         if stage in ("design", "critic"):  # tus guías de diseño y tu gusto
             envelope.project_notes = "\n\n".join(filter(None, [
                 envelope.project_notes, self.design_guides(), taste.load()]))
+        if extra_notes:  # p. ej. las lecciones existentes, para el redactor de lecciones
+            envelope.project_notes = "\n\n".join(filter(None, [envelope.project_notes,
+                                                               extra_notes]))
         shots = None
         if app_url:  # las capturas caen fuera del workspace: no ensucian el diff
             shots = self.udir / "artifacts" / f"{attempt_id}-shots"
@@ -1357,6 +1436,7 @@ def reject(engine: Engine, run_id: str, actor: str, reason: str) -> dict:
             (new_id(), run_id, run["head_sha"], actor, now()))
     engine.set_run(run_id, status="CANCELLED")
     engine.event(run_id, "approval.rejected", actor=actor, reason=reason)
+    engine.event(run_id, "run.rejected", actor=actor, reason=reason, stage=run["stage"])
     cleanup(engine, run_id, f"Rechazado en umbra: {reason}")
     return {"run_id": run_id, "status": "CANCELLED"}
 
